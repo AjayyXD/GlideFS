@@ -60,16 +60,27 @@ int hotspot_locate(char *out_path, size_t out_len) {
 int hotspot_start(const char *ssid, const char *password, int debug_mode) {
     char bin[512];
     if (!hotspot_locate(bin, sizeof(bin))) {
-        log_err("hotspotctl not found. Build it via 'make' in third_party/hotspotctl");
-        log_err("or install it system-wide, then re-run.");
+        log_err("hotspotctl not found. Build it via 'make' (needs the git submodule:");
+        log_err("  git submodule update --init --recursive) or install it system-wide.");
+        return 1;
+    }
+
+    /* ssid/password are user input and end up in a shell command */
+    char qbin[1100], qssid[256], qpass[512];
+    if (shell_quote(bin, qbin, sizeof(qbin)) != 0 ||
+        shell_quote(ssid, qssid, sizeof(qssid)) != 0 ||
+        shell_quote(password, qpass, sizeof(qpass)) != 0) {
+        log_err("SSID or password too long.");
         return 1;
     }
 
     log_info("Starting local access point via hotspotctl...");
-    int rc = run_cmd("%s start -a -s '%s' -p '%s' %s", bin, ssid, password,
+    int rc = run_cmd("%s start -a -s %s -p %s %s", qbin, qssid, qpass,
                       debug_mode ? "-d" : "");
     if (rc != 0) {
-        log_err("hotspotctl failed to start the access point (exit %d)", rc);
+        log_err("hotspotctl failed to start the access point (exit %d).", rc);
+        log_err("Common causes: no WiFi adapter that supports AP mode ('iw list'),");
+        log_err("or another tool holding the interface. Details: /run/hotspotctl/");
         return 1;
     }
     return 0;
@@ -78,11 +89,13 @@ int hotspot_start(const char *ssid, const char *password, int debug_mode) {
 int hotspot_stop(void) {
     char bin[512];
     if (!hotspot_locate(bin, sizeof(bin))) {
-        log_err("hotspotctl not found; cannot stop access point automatically.");
+        log_err("hotspotctl not found; cannot stop the access point automatically.");
         return 1;
     }
+    char qbin[1100];
+    if (shell_quote(bin, qbin, sizeof(qbin)) != 0) return 1;
     log_info("Stopping local access point...");
-    return run_cmd("%s stop", bin);
+    return run_cmd("%s stop", qbin);
 }
 
 int hotspot_get_iface(char *iface, size_t len) {

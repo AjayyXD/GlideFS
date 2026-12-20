@@ -99,10 +99,12 @@
   </header>
 
   <div class="grid">
+    <div class="card"><div class="label">Mode</div><div class="value" id="mode" style="font-size:18px">–</div></div>
     <div class="card"><div class="label">SSID</div><div class="value" id="ssid">–</div></div>
     <div class="card"><div class="label">Connected Devices</div><div class="value" id="deviceCount">0</div></div>
     <div class="card"><div class="label">Download</div><div class="value" id="rxRate">0 <small>KB/s</small></div></div>
     <div class="card"><div class="label">Upload</div><div class="value" id="txRate">0 <small>KB/s</small></div></div>
+    <div class="card"><div class="label">Mesh (Tailscale)</div><div class="value" id="meshStatus" style="font-size:18px">–</div></div>
   </div>
 
   <div class="panels">
@@ -110,7 +112,7 @@
       <div class="panel">
         <h2>Connected Devices</h2>
         <table id="deviceTable">
-          <thead><tr><th>IP Address</th><th>MAC Address</th><th>State</th></tr></thead>
+          <thead><tr><th>IP Address</th><th>Device</th><th>State</th></tr></thead>
           <tbody><tr><td colspan="3" class="empty">No devices connected yet</td></tr></tbody>
         </table>
       </div>
@@ -140,6 +142,9 @@
   <div class="footer-note">GlideFS local dashboard &middot; refreshes every 2s &middot; served from the host machine only</div>
 
 <script>
+  const esc = (v) => String(v == null ? '' : v).replace(/[&<>"']/g,
+    c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+
   const fmt = (bytes) => {
     if (bytes < 1024) return bytes.toFixed(0) + ' B/s';
     if (bytes < 1024*1024) return (bytes/1024).toFixed(1) + ' KB/s';
@@ -173,7 +178,11 @@
       document.getElementById('statusText').textContent = 'online';
       document.getElementById('shareLine').textContent =
         `sharing "${data.share_path}" as \\\\${data.host_ip}\\${data.share_name}`;
-      document.getElementById('ssid').textContent = data.ssid || '–';
+      document.getElementById('ssid').textContent = data.ssid || (data.mesh_only ? 'none (mesh-only)' : '–');
+      document.getElementById('mode').textContent = data.mode || '–';
+      const meshEl = document.getElementById('meshStatus');
+      if (data.tailscale_ip) { meshEl.textContent = data.tailscale_ip; meshEl.style.color = 'var(--ok)'; }
+      else { meshEl.textContent = 'Off'; meshEl.style.color = 'var(--muted)'; }
       document.getElementById('deviceCount').textContent = data.devices.length;
       document.getElementById('rxRate').innerHTML = fmt(data.throughput.rx_bps).split(' ')[0] + ' <small>' + fmt(data.throughput.rx_bps).split(' ')[1] + '</small>';
       document.getElementById('txRate').innerHTML = fmt(data.throughput.tx_bps).split(' ')[0] + ' <small>' + fmt(data.throughput.tx_bps).split(' ')[1] + '</small>';
@@ -183,7 +192,7 @@
         tbody.innerHTML = '<tr><td colspan="3" class="empty">No devices connected yet</td></tr>';
       } else {
         tbody.innerHTML = data.devices.map(d =>
-          `<tr><td>${d.ip}</td><td>${d.mac}</td><td>${d.state}</td></tr>`
+          `<tr><td>${esc(d.ip)}</td><td>${esc(d.name || d.mac)}</td><td>${esc(d.state)}</td></tr>`
         ).join('');
       }
       renderNodes(data.devices);

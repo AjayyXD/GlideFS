@@ -1,0 +1,28 @@
+#!/bin/bash
+# Scripted stand-in for the `tailscale` CLI, used by tests/test_runner.sh so the
+# mesh code paths can be exercised without a real tailnet. State lives in
+# $MOCK_TS_STATE (default /tmp/glidefs-mock-ts):
+#   up          exists  => "connected"
+#   calls.log           => every invocation, one per line
+# `up` succeeds only with --authkey=tskey-good*.
+S="${MOCK_TS_STATE:-/tmp/glidefs-mock-ts}"
+mkdir -p "$S"
+echo "tailscale $*" >> "$S/calls.log"
+case "$1" in
+  status)
+    [ -f "$S/up" ] || { echo "Tailscale is stopped."; exit 1; }
+    cat <<OUT
+100.64.9.9      me-host              user@  linux   -
+100.64.1.5      alice-laptop         user@  linux   active; direct 1.2.3.4:41641
+100.64.1.6      bob-phone            user@  android offline
+OUT
+    ;;
+  ip)   [ -f "$S/up" ] && echo 100.64.9.9 || exit 1 ;;
+  up)
+    case "$*" in
+      *--authkey=tskey-good*) touch "$S/up"; exit 0 ;;
+      *) echo "backend error: invalid key" >&2; exit 1 ;;
+    esac ;;
+  down) rm -f "$S/up" ;;
+  *)    exit 0 ;;
+esac

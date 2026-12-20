@@ -2,380 +2,234 @@
 
 <img src="assets/banner.svg" alt="GlideFS" width="100%" />
 
-<br/>
-
-<img src="https://img.shields.io/badge/language-C-00599C?style=flat-square&logo=c&logoColor=white" alt="Language: C" />
-<img src="https://img.shields.io/badge/platform-Linux-FCC624?style=flat-square&logo=linux&logoColor=black" alt="Platform: Linux" />
-<img src="https://img.shields.io/badge/filesharing-Samba-0078D4?style=flat-square" alt="Samba" />
-<img src="https://img.shields.io/badge/mesh-Tailscale-000000?style=flat-square&logo=tailscale&logoColor=white" alt="Tailscale" />
-<img src="https://img.shields.io/badge/setup-zero--config-4fd1c5?style=flat-square" alt="Zero config" />
-<img src="https://img.shields.io/badge/status-active--development-7c9eff?style=flat-square" alt="Status" />
-
-<h3>A shared folder that just works — over a WiFi hotspot, with a Tailscale mesh fallback for when you're not in the same room.</h3>
+<h3>A shared folder that just works — over its own WiFi hotspot, over Tailscale, or both.</h3>
 
 <p>
-<a href="#-quick-start">Quick Start</a> ·
-<a href="#-features">Features</a> ·
-<a href="#-screenshot">Screenshot</a> ·
-<a href="#-usage">Usage</a> ·
-<a href="#-command-reference">Commands</a> ·
-<a href="#%EF%B8%8F-troubleshooting">Troubleshooting</a>
+<a href="#quick-start">Quick start</a> ·
+<a href="#modes">Modes</a> ·
+<a href="#usage">Usage</a> ·
+<a href="#security-model">Security</a> ·
+<a href="#testing">Testing</a> ·
+<a href="#troubleshooting">Troubleshooting</a>
 </p>
 
 </div>
 
-<br/>
+GlideFS turns a folder into something a small group can use like a normal local directory — no cloud account, no router configuration, no manual network setup. One machine **hosts**: it serves the folder over Samba and (optionally) broadcasts a WiFi hotspot and/or joins a Tailscale network. Everyone else **connects** and the folder is mounted on their machine. A live dashboard shows who is connected and which files are locked.
 
-GlideFS turns any folder into something a small group of people can share like a normal local directory — no cloud account, no port forwarding, no manual network setup. One machine hosts: it broadcasts a WiFi hotspot, serves the folder over Samba, and shows a live dashboard of who's connected and what's locked. Other machines join the hotspot and the folder just appears, mounted like it's local. Optionally, the host can also join a **Tailscale** mesh so people outside WiFi range can connect too — over the *same* running share, with zero downtime.
+It is a small C program (`glidefsctl`) that orchestrates proven tools — Samba, hostapd/dnsmasq (via the bundled `hotspotctl`), and Tailscale — instead of inventing a sync protocol.
 
-<br/>
-
-## Quick Start
+## Quick start
 
 ```bash
-# on the host
-git clone --recurse-submodules <this repo's URL> && cd glidefs
+git clone --recurse-submodules <repo-url> && cd glidefs
 make && sudo make install
-sudo glidefsctl deps --install                    # grab whatever's missing
-sudo glidefsctl share ~/Projects -n team -s TeamNet -p supersecret
-
-# on a friend's laptop
-sudo glidefsctl connect team -s TeamNet -p supersecret
+glidefsctl deps                      # what's missing on this machine?
+sudo glidefsctl deps --install       # install it (apt / pacman / dnf / zypper / apk)
 ```
 
-That's it — `~/GlideFS/team` now behaves like a normal local folder on both machines.
+**Same room — hotspot:**
+```bash
+# on the host
+sudo glidefsctl share ~/Projects -n team -s TeamNet -p sharedsecret
 
-<br/>
+# on a friend's laptop
+sudo glidefsctl connect team -s TeamNet -p sharedsecret
+```
 
-## Why GlideFS
+**Anywhere — Tailscale only (no hotspot, no WiFi adapter needed):**
+```bash
+# on the host (already on Tailscale? no key needed)
+sudo glidefsctl share ~/Projects -n team --mesh-only
 
-Sharing a folder with a couple of people shouldn't require a cloud account, opening ports on your router, or fighting with `rsync` flags. GlideFS exists for the *"just get this folder onto their laptop, now"* moment.
+# on a friend's machine (same tailnet) - use the IP `share` printed
+sudo glidefsctl connect team -t 100.64.1.7
+```
+`share` prints the exact `connect` command to give your friend. The folder appears at `~/GlideFS/team`.
 
-- **Zero network configuration** — no router login, no port forwarding, no static IPs to hand out
-- **No accounts, no cloud** — files never leave your devices
-- **It behaves like a real folder** — `ls`, `cp`, opening files in your editor — all of it just works, because it *is* a normal SMB mount, not a sync client with its own quirks
-- **You always know what's happening** — a live dashboard shows exactly who's connected and which files are locked, in real time
-- **Reach beyond the room, when you need to** — add Tailscale and the same share becomes reachable from anywhere, with the local hotspot still working exactly as before
+## Modes
 
-<br/>
+| | Hotspot | Hotspot + mesh | Mesh-only |
+|---|---|---|---|
+| Command | `share … -s -p` | `share … -s -p -k KEY` | `share … --mesh-only [-k KEY]` |
+| Needs an AP-capable WiFi card | yes | yes | **no** |
+| Needs Tailscale | no | yes | yes |
+| Reachable by | devices on the hotspot | hotspot devices **and** tailnet | tailnet devices |
+| Works with no internet | yes | hotspot part yes | no |
+| Dashboard at | `192.168.42.1:8090` | both | `<tailscale-ip>:8090` |
+
+Samba listens on every interface at once, so adding the mesh to a running hotspot share never restarts anything or disturbs connected clients. Which path a *client* uses is chosen at connect time:
+
+```bash
+sudo glidefsctl connect team -s TeamNet -p sharedsecret -t 100.64.1.7
+# tries the hotspot first; falls back to the Tailscale address if the hotspot is unreachable
+```
 
 ## Features
 
-| | Feature | Details |
-|---|---|---|
-| 1 | **One-command hosting** | `glidefsctl share <path> -n <name>` stands up the hotspot, the Samba share, and the dashboard in one go |
-| 2 | **Dual transport** | Hotspot (LAN) and Tailscale (mesh/WAN) both work *simultaneously* against the same live share — adding the mesh never interrupts anyone already connected |
-| 3 | **Automatic path selection** | `connect` with both `-s` and `-t` tries the hotspot first, then falls back to the Tailscale IP automatically if it's out of range |
-| 4 | **Native file locking** | Conflict prevention is pure Samba oplocks — a second writer gets the OS's real "file is locked" error, never a `file (conflicted copy).txt` |
-| 5 | **Live observability dashboard** | A dependency-free embedded web server shows connected devices, live throughput, active sessions/locks, and mesh status — refreshing every 2 seconds |
-| 6 | **Guest-simple mounts** | Clients don't manage credentials for the share itself — the WiFi password gets you in, everything else is zero-config guest access mapped to your own user |
-| 7 | **Dependency doctor** | `glidefsctl deps` detects your distro's package manager and tells you (or auto-installs) exactly what's missing |
-| 8 | **Clean teardown** | `unshare`/`disconnect` tear down exactly what GlideFS started, and leave everything else on your system untouched |
-
-<br/>
-
-## Screenshot
-
-<div align="center">
-<img src="assets/dashboard-screenshot.png" alt="GlideFS live dashboard showing connected devices, throughput, active locks and mesh status" width="720" />
-<br/>
-<sub>The live dashboard at <code>http://192.168.42.1:8090</code> — shown here with example data</sub>
-</div>
-
-<br/>
-
-## Architecture
-
-```mermaid
-flowchart LR
-    subgraph Host["Host machine"]
-        S[smbd] --- D[Dashboard :8090]
-    end
-
-    subgraph LAN["Hotspot · 192.168.42.0/24"]
-        C1[Client on WiFi]
-    end
-
-    subgraph WAN["Tailscale mesh · 100.x.y.z"]
-        C2[Client anywhere]
-    end
-
-    C1 <--> |guest SMB mount| S
-    C2 <--> |guest SMB mount| S
-    C1 -.-> D
-    C2 -.-> D
-```
-
-`smbd` listens on every interface at once (`bind interfaces only = no`) — so bringing Tailscale up never restarts anything or interrupts the clients already on the hotspot. Path selection between the two happens on the **client**, at connect time.
-
-<br/>
+- **One-command hosting and joining**, with a ready-to-paste connect command printed for you
+- **Native file locking** via Samba oplocks — a second writer gets the OS's real "file is locked" error, never a `file (conflicted copy)` 
+- **Live dashboard**: devices (hotspot neighbours or Tailscale peers), throughput, Samba sessions and locks, mode
+- **Safe by default**: the share only answers hotspot/tailnet/local addresses (see [Security](#security-model)); no secrets are written to disk; every user-supplied value is validated and shell-quoted
+- **Clean teardown**: `unshare` stops exactly what GlideFS started — and never logs you out of a Tailscale session that was already yours
+- **Self-healing**: leftover state from a crash/reboot is detected and cleaned up by the next `share`; failed starts roll back fully
+- **Dependency doctor**: `glidefsctl deps` tells you what's missing and the exact command to fix it
 
 ## Requirements
 
-<details>
-<summary><strong>Host</strong> — click to expand</summary>
-<br/>
-
-- Linux with a WiFi adapter capable of AP (master) mode
-- `hostapd`, `dnsmasq`, `nftables`, `iproute2`, `iw`, `rfkill`
-- `samba` (for `smbd`)
-- `tailscale` — only if you want the mesh fallback
-- root privileges (hotspot creation, Samba, and mounting are all privileged operations)
+| | Host (hotspot) | Host (mesh-only) | Client |
+|---|---|---|---|
+| Linux | ✓ | ✓ | ✓ |
+| `samba` (`smbd`) | ✓ | ✓ | |
+| `hostapd dnsmasq nftables iproute2 iw rfkill` + AP-capable WiFi | ✓ | | |
+| `tailscale` | optional | ✓ | only for `-t` over a tailnet |
+| `cifs-utils` (`mount.cifs`) | | | ✓ |
+| NetworkManager (`nmcli`) | | | only to auto-join the hotspot |
+| root (`sudo`) | ✓ | ✓ | ✓ (mounting is privileged) |
 
 ```bash
-# Debian/Ubuntu
-sudo apt install hostapd dnsmasq nftables iproute2 iw rfkill samba
+# Debian / Ubuntu
+sudo apt install hostapd dnsmasq nftables iproute2 iw rfkill samba      # host (hotspot)
+sudo apt install cifs-utils network-manager                              # client
+curl -fsSL https://tailscale.com/install.sh | sh                         # tailscale (not in default apt repos)
 
 # Arch
-sudo pacman -S hostapd dnsmasq nftables iproute2 iw rfkill samba
+sudo pacman -S hostapd dnsmasq nftables iproute2 iw rfkill samba         # host (hotspot)
+sudo pacman -S cifs-utils networkmanager tailscale                       # client / tailscale
 ```
+> **Debian/Ubuntu heads-up:** installing `samba` also starts the system's own `smbd` on port 445, which GlideFS needs free. Before hosting run `sudo systemctl disable --now smbd nmbd` (on Arch the units are `smb`/`nmb` and aren't started by default). GlideFS detects the clash and tells you, but it's easier to avoid.
 
-Tailscale isn't in the default Debian/Ubuntu repos, so it needs its own install step there:
-
-```bash
-# Debian/Ubuntu
-curl -fsSL https://tailscale.com/install.sh | sh
-
-# Arch
-sudo pacman -S tailscale
-```
-
-</details>
-
-<details>
-<summary><strong>Client</strong> — click to expand</summary>
-<br/>
-
-- `cifs-utils` (provides `mount.cifs`)
-- NetworkManager (`nmcli`) — needed to join the hotspot automatically; not needed if you only ever connect over Tailscale
-- `tailscale` — only if connecting over the mesh path
-
-```bash
-sudo apt install cifs-utils network-manager
-```
-
-</details>
-
-Don't want to look any of this up by hand? Skip straight to `glidefsctl deps` below.
-
-<br/>
+Check whether your WiFi card can host a hotspot: `iw list | grep -A8 "Supported interface modes"` must list `AP`. If it can't, use `--mesh-only`.
 
 ## Build
 
 ```bash
-git clone --recurse-submodules <this repo's URL>
-cd glidefs
-make                  # builds bin/glidefsctl and bin/hotspotctl (vendored)
-sudo make install     # installs both to /usr/local/bin
+make              # bin/glidefsctl  (+ bin/hotspotctl when the submodule is present)
+sudo make install
+make test         # see Testing
 ```
-
-`glidefsctl` looks for `hotspotctl` next to itself first, then on `PATH`, then in `/usr/local/bin` and `/usr/bin` — so `make` (without installing) works too, since both binaries land in `bin/` together.
-
-Already cloned without `--recurse-submodules`? The vendored `hotspotctl` directory will be empty until you run:
-
-```bash
-git submodule update --init --recursive
-```
-
-<br/>
-
-## Check your dependencies
-
-```bash
-glidefsctl deps                    # check both host + client requirements
-glidefsctl deps --host             # host only
-glidefsctl deps --client           # client only
-sudo glidefsctl deps --install     # auto-install what's missing (best-effort)
-```
-
-`deps --install` detects `apt`/`pacman`/`dnf`/`zypper`/`apk` and runs the right install command. Tailscale gets special handling on apt-based systems — `deps` gives you the correct one-liner instead of pretending `apt-get install tailscale` will work.
-
-<br/>
+`hotspotctl` (the git submodule in `third_party/`) is only needed on machines that **host a hotspot**. Clients and mesh-only hosts build fine without it (`make` prints a note). Cloned without `--recurse-submodules`? `git submodule update --init --recursive`.
+The dashboard page is embedded in the binary; `make` regenerates `include/dashboard_html.h` whenever `assets/dashboard.html` changes.
 
 ## Usage
 
-### Host a folder — hotspot only
-
+### Host
 ```bash
-sudo glidefsctl share ~/Projects/design-assets -n design -s DesignTeam -p supersecret
+sudo glidefsctl share <path> -n <name> [-s <ssid>] [-p <password>] [-k <authkey>] [-M|--mesh-only] [-d]
+sudo glidefsctl unshare
+glidefsctl status
 ```
-
 | Flag | Meaning |
 |---|---|
-| `-n <name>` | **required** — the Samba share name |
-| `-s <ssid>` | optional — defaults to `GlideFS-<name>` |
-| `-p <password>` | optional — auto-generated and printed if omitted |
-| `-d` | debug mode, keeps `hostapd`/`dnsmasq` output on the console |
+| `-n <name>` | **required.** Share name: 1–64 of `A-Z a-z 0-9 . _ -` (not `global`/`homes`/`printers`) |
+| `-s <ssid>` | hotspot name (default `GlideFS-<name>`; 1–32 printable ASCII) |
+| `-p <password>` | WPA2 passphrase, 8–63 chars. **Auto-generated (12 chars, from `/dev/urandom`) and printed if omitted** |
+| `-k <authkey>` | also reachable over Tailscale. Logs in with this key *only if* the machine isn't already on a tailnet. Create one at <https://login.tailscale.com/admin/settings/keys> |
+| `-M`, `--mesh-only` | no hotspot at all; `-s/-p` are ignored. Uses your existing Tailscale session, or `-k` |
+| `-d` | debug: keep hostapd/dnsmasq output |
 
-This starts the access point, writes `/run/glidefs/smb.conf`, starts `smbd` against it, starts the dashboard on port 8090, and prints the exact `connect` command to hand to collaborators.
+`unshare` stops the dashboard, Samba, the hotspot (if one was started) and — only if GlideFS itself brought Tailscale up — takes it down again. Pids are verified before anything is signalled.
 
-### Host a folder — with Tailscale mesh fallback
+### Client
+```bash
+sudo glidefsctl connect <name> -p <wifi-password> [-s <ssid>]            # via the hotspot
+sudo glidefsctl connect <name> -t <host> [-k <authkey>]                  # via Tailscale / any reachable IPv4 or DNS name
+sudo glidefsctl connect <name> -p <pw> -s <ssid> -t <host>               # hotspot first, then <host>
+        [-m <mountpoint>]            # default ~/GlideFS/<name>, owned by you
+sudo glidefsctl disconnect <name> [-m <mountpoint>] [-f]                  # -f: lazy unmount if the host vanished
+```
+- Already on the hotspot WiFi (joined by hand)? `connect` notices and skips the join — `nmcli` isn't required in that case.
+- `-t` alone never touches WiFi. `-k` (with `-t`) logs this machine in to Tailscale first.
+- Argument errors are reported **before** the root check, so you see what's wrong without `sudo` first.
 
-Add `-k <tailscale-authkey>` to also bring the host onto your tailnet, so people who aren't in WiFi range can still connect:
+### Dependencies
+```bash
+glidefsctl deps [--host | --client | --mesh-host] [--with-mesh]
+sudo glidefsctl deps --install
+```
+Tailscale is *optional* (listed, not counted as missing) unless you pass `--with-mesh`/`--mesh-host`, so plain hotspot users aren't nagged for it. On apt/dnf/zypper systems Tailscale isn't in the default repos; `deps` prints the official one-liner instead of pretending a package exists.
+
+### Dashboard
+Open `http://192.168.42.1:8090` (hotspot) or `http://<tailscale-ip>:8090` (mesh) from any permitted device. It refreshes every 2 s and shows the mode, SSID, live up/down throughput, connected devices (hotspot neighbours, or Tailscale peers in mesh-only mode), and active Samba sessions and file locks.
+
+## How it works
+
+```mermaid
+flowchart LR
+    subgraph Host
+        S["smbd :445<br/>hosts allow: hotspot + tailnet + loopback"]
+        D["dashboard :8090<br/>same allow-list"]
+    end
+    C1["Client on the hotspot<br/>192.168.42.0/24"] -->|guest SMB mount| S
+    C2["Client on the tailnet<br/>100.64.0.0/10"] -->|guest SMB mount| S
+    C1 -.-> D
+    C2 -.-> D
+```
+`share` writes `/run/glidefs/smb.conf`, validates it with `testparm`, starts `smbd` detached from your terminal (so closing it doesn't kill the share), waits until it really accepts connections, then starts the dashboard (its port is bound *before* forking, so a clash is reported instead of silently "succeeding"). Files are written as the `sudo`-invoking user, not root. State lives in `/run/glidefs/glidefs.state` (mode 0644, **no secrets**).
+
+## Security model
+
+GlideFS is for a small group of people who trust each other — the share is **guest-writable by design**. What keeps it from being open to the world:
+
+- **Network allow-list.** Samba (`hosts allow` / `hosts deny = ALL`) and the dashboard answer only loopback, the hotspot subnet (hotspot modes) and the Tailscale ranges. The host's uplink network (office/campus LAN) cannot reach either — even though both listen on all interfaces so the mesh can be added without a restart.
+- **Hotspot password** is the access control for the hotspot path; the **tailnet ACL** is the access control for the mesh path. Anyone you let onto either can read and write the folder.
+- **No secrets at rest**: GlideFS never writes the WiFi password or Tailscale key to disk. (A key passed with `-k` is visible in `ps` while `tailscale up` runs.)
+- **Input handling**: share names, SSIDs, passwords and hosts are validated; everything interpolated into a shell command is single-quote-escaped; share names/paths can't inject into `smb.conf`.
+- **Generated passwords** come from the kernel CSPRNG.
+- Don't share a folder that contains symlinks you don't want followed — `wide links` is off, but treat the folder as world-writable to the group.
+
+## Testing
 
 ```bash
-sudo glidefsctl share ~/Projects/design-assets -n design -s DesignTeam -p supersecret -k tskey-auth-xxxxx
+make test            # or: bash tests/test_runner.sh
 ```
+Runs without WiFi hardware or a tailnet:
 
-> Generate a reusable auth key at [login.tailscale.com/admin/settings/keys](https://login.tailscale.com/admin/settings/keys).
+1. **Build** — clean compile, zero warnings, embedded dashboard matches the asset.
+2. **Unit tests** (`tests/unit_tests.c`, ~70 checks) — quoting, validators, CSPRNG uniformity, state round-trip (no password written), `smb.conf` generation (+ `testparm`), dashboard JSON (incl. hostile/invalid-UTF-8 input), the HTTP server (404/405, idle-connection stall), zombie-aware pid checks. Uses a temp run dir and port, so it's safe next to a live share.
+3. **CLI behaviour** — every argument-validation path, run *unprivileged*.
+4. **Integration** — a real `smbd` and dashboard with a scripted fake `tailscale` (`tests/mock/tailscale`): mesh-only lifecycle, SMB guest read/write, the access-list refusing a non-allowed address, peers on the dashboard, already-on-Tailscale reuse, crash recovery, port-445 conflict with full rollback. Skipped (not failed) without root/samba, and refuses to touch a real active share.
 
-This doesn't restart or reconfigure anything already running — the moment Tailscale comes up, the share is reachable on the hotspot subnet *and* the tailnet at once, with zero interruption to anyone already connected. If Tailscale setup fails for any reason, `share` logs a warning and keeps the hotspot running rather than aborting the whole thing.
+**Not covered by `make test`** (needs hardware): the hotspot itself and a real kernel CIFS mount. Run `sudo tests/single_machine_e2e.sh` (or `MODE=mesh …`) on a real machine for that — it hosts, mounts from itself, checks file I/O and server-side lock tracking, disconnects and tears down. Cross-client lock *conflicts* need two machines: open the same file from both and expect the second to get "file in use".
 
-On success, the summary prints both connect commands ready to copy-paste:
+## Known limitations
 
-```
-    SSID       : DesignTeam
-    Password   : supersecret
-    Share      : design  ->  /home/you/Projects/design-assets
-    Dashboard  : http://192.168.42.1:8090
-    Mesh IP    : 100.64.1.7 (Tailscale)
-
-On a device that's joining the hotspot, run:
-    sudo glidefsctl connect design -s DesignTeam -p supersecret
-
-On a remote device already on your tailnet, run:
-    sudo glidefsctl connect design -p supersecret -t 100.64.1.7
-```
-
-### Connect from another machine
-
-**On the hotspot (same WiFi range):**
-```bash
-sudo glidefsctl connect design -s DesignTeam -p supersecret
-```
-
-**Over Tailscale only (skip WiFi entirely):**
-```bash
-sudo glidefsctl connect design -p supersecret -t 100.64.1.7 -k tskey-auth-xxxxx
-```
-
-**Automatic path selection (both available):**
-```bash
-sudo glidefsctl connect design -p supersecret -s DesignTeam -t 100.64.1.7
-```
-
-Any of these mount `//<host>/design` at `~/GlideFS/design`, owned by your user, not root. Pass `-m <path>` to mount somewhere else.
-
-```bash
-sudo glidefsctl disconnect design
-```
-
-### Check status / stop sharing
-
-```bash
-glidefsctl status
-sudo glidefsctl unshare
-```
-
-`unshare` stops `smbd`, the dashboard, and the hotspot — and, only if this particular share actually brought Tailscale up, logs the host out of the tailnet.
-
-<br/>
-
-## Dashboard
-
-Once a share is active, open `http://192.168.42.1:8090` from any device on the hotspot, or the host's Tailscale IP from anywhere on the mesh. It polls `/api/status` every 2 seconds and shows:
-
-- SSID, share path, and interface
-- Live download & upload throughput
-- Connected devices (from `ip neighbour`)
-- Active Samba sessions and locks (from `smbstatus`)
-- Mesh status — the host's Tailscale IP if the fallback is active, or "Off"
-
-No login, no setup — it's just a status page for the network you're already on.
-
-<br/>
-
-## How locking works
-
-Conflict prevention is handled natively by Samba's **oplocks** — there's no GlideFS-specific "who wins" logic to get wrong. When one client has a file open, a second client gets the OS's normal "file is locked" behavior instead of silently creating a `file (conflicted copy).txt`. `smbstatus -L`, surfaced live on the dashboard, shows exactly which files are locked and by whom — and this works identically whether a client is connected over the hotspot or the Tailscale mesh, since it's the same `smbd` process either way.
-
-<br/>
-
-## Dual-transport — what it means (and its current limit)
-
-GlideFS picks between two independent transports for the **same** live share:
-
-| Transport | Strength | Requirement |
-|---|---|---|
-| Hotspot (LAN) | Lowest latency, works with no internet at all | WiFi range of the host |
-| Tailscale (mesh/WAN) | Works from anywhere | Both machines on the same tailnet |
-
-`connect` with both `-s` and `-t` implements automatic path selection **at connect time**: it tries the hotspot first and falls back to the mesh IP if the hotspot doesn't answer. What it doesn't do *yet* is continuously monitor an already-mounted share and silently remount it if a client's network changes mid-session — e.g. walking out of WiFi range mid-transfer. That's a reasonable next step, just not implemented here. If the hotspot drops mid-session today, re-run `connect` (with `-t` set) to pick up the mesh path.
-
-<br/>
-
-## Project layout
-
-<details>
-<summary>Click to expand</summary>
-<br/>
-
-```
-glidefs/
-├── Makefile                 top-level build (glidefsctl + vendored hotspotctl)
-├── include/                 headers
-├── src/
-│   ├── main.c                 entry point / command dispatch
-│   ├── cli.c                   command implementations (init/share/unshare/status/connect/disconnect/deps)
-│   ├── hotspot.c                 wraps hotspotctl start/stop
-│   ├── network.c                  Tailscale lifecycle (up/down/self IP)
-│   ├── share.c                     generates smb.conf, starts/stops smbd
-│   ├── dashboard.c                  embedded HTTP server + JSON status API
-│   ├── client.c                      nmcli join + CIFS mount/umount (hotspot and mesh paths)
-│   ├── deps.c                         dependency detection + install helper
-│   ├── state.c                         /run/glidefs/glidefs.state read/write
-│   └── util.c                           logging, run_cmd, mkdir -p, root check
-├── assets/dashboard.html      dashboard source (embedded into the binary at build time)
-└── third_party/hotspotctl/    vendored hotspotctl dependency (git submodule)
-```
-
-</details>
-
-<br/>
-
-## Command reference
-
-<details>
-<summary>Click to expand</summary>
-<br/>
-
-| Command | Who runs it | What it does |
-|---|---|---|
-| `glidefsctl init` | either | First-run setup; generates a local node id |
-| `glidefsctl share <path> -n <name> [-s ssid] [-p password] [-k authkey] [-d]` | host | Starts the hotspot, Samba share, dashboard, and optional Tailscale mesh |
-| `glidefsctl unshare` | host | Tears everything the current share started back down |
-| `glidefsctl status` | either | Shows the current share's live state |
-| `glidefsctl connect <name> -p password [-s ssid] [-t ts_ip] [-k authkey] [-m mountpoint]` | client | Joins the hotspot and/or mesh, then mounts the share |
-| `glidefsctl disconnect <name> [-m mountpoint]` | client | Unmounts a previously connected share |
-| `glidefsctl deps [--install] [--host\|--client]` | either | Reports or installs missing runtime dependencies |
-
-</details>
-
-<br/>
+- **What has and hasn't been verified.** `make test` covers everything that doesn't need hardware (see [Testing](#testing)). The hotspot itself, a real kernel CIFS mount, and the hotspot-then-mesh fallback in `connect` have only been exercised against scripted stand-ins, not on two real machines. Run `sudo tests/single_machine_e2e.sh` on yours before relying on them.
+- **No live failover.** Path selection (hotspot vs mesh) happens when `connect` runs. If a client walks out of WiFi range mid-session, re-run `connect … -t <host>`; the mount doesn't silently move paths.
+- One share per host at a time.
+- Tailscale auth keys passed with `-k` appear in the process list briefly.
+- IPv4 only for clients (`-t`); the Samba allow-list already includes the tailnet IPv6 range.
+- Linux only.
 
 ## Troubleshooting
 
-<details>
-<summary>Click to expand</summary>
-<br/>
+| Symptom | Fix |
+|---|---|
+| `hotspotctl not found` | `git submodule update --init --recursive && make` (only needed for hotspot hosting) |
+| `Missing host dependencies` | `glidefsctl deps --host`, then `sudo glidefsctl deps --install` |
+| Hotspot won't start | `iw list` must show `AP`; details in `/run/hotspotctl/`. No AP support → use `--mesh-only` |
+| `TCP port 445 is already in use` | the distro's own Samba service: `sudo systemctl stop smb nmb smbd` for the duration |
+| `smbd exited during startup` | `/run/glidefs/logs/smbd.log` and `smbd.out` |
+| `Missing required -p` on `connect -t …` | upgrade — `-p` is only for the hotspot path now |
+| Client can't join the hotspot | needs NetworkManager; otherwise join WiFi by hand and re-run `connect` |
+| Mesh connect fails | `tailscale status` on both machines — same tailnet? host still sharing? |
+| `share -k` says Tailscale failed (hotspot mode) | hotspot keeps running; run `sudo tailscale up` yourself and re-`share` |
+| Stuck mount after the host vanished | `sudo glidefsctl disconnect <name> -f` |
+| `status` says "NOT running" | the share died (crash/reboot); `sudo glidefsctl unshare` (or just `share` again) cleans up |
 
-- **"hotspotctl not found"** — run `make` from the repo root (it builds the vendored copy), or check the submodule is actually checked out (`git submodule update --init --recursive`).
-- **Missing dependencies** — run `glidefsctl deps` for a precise report, or `sudo glidefsctl deps --install` to fix most of it automatically.
-- **Hotspot won't start** — check `/run/hotspotctl/hostapd.log`; most often this is a WiFi card that doesn't support AP/master mode, or NetworkManager still holding the interface.
-- **Client can't join the hotspot automatically** — `nmcli` is required for the WiFi auto-join step; without it, connect to the SSID manually and the mount step will still succeed once you're on `192.168.42.0/24`. This doesn't affect the `-t` (Tailscale-only) path.
-- **Tailscale connect fails** — check `tailscale status` on both machines; they need to be on the *same* tailnet. Auth keys expire, and reusable keys can be revoked from the Tailscale admin console.
-- **`share -k` says "Tailscale setup failed"** — the hotspot is still up and working; check `journalctl -u tailscaled`, or re-run `sudo tailscale up --authkey=...` manually to see the real error, then re-run `share` once it's sorted.
+## Project layout
+```
+Makefile                 build, `make test`, generates include/dashboard_html.h
+src/main.c cli.c         command dispatch + command implementations
+src/share.c              smb.conf generation, smbd start/stop
+src/dashboard.c          embedded HTTP server + /api/status
+src/network.c            Tailscale up/down/IP (reuses an existing session)
+src/client.c             hotspot join, CIFS mount/umount, ~/.glidefs/mounts
+src/hotspot.c            wraps hotspotctl
+src/deps.c               dependency detection / install
+src/state.c util.c       run-state file; quoting, validation, CSPRNG, pid helpers
+assets/dashboard.html    dashboard page (embedded at build time)
+tests/                   unit_tests.c, test_runner.sh, single_machine_e2e.sh, mock/tailscale
+third_party/hotspotctl   git submodule
+```
 
-</details>
-
-<br/>
-
-<div align="center">
-
----
-
-Built with plain C, `smbd`, and a healthy dislike of manual network configuration.
-
-**License** — add your license of choice here (MIT, Apache-2.0, GPL-3.0, etc.) before publishing.
-
-</div>
